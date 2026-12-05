@@ -310,8 +310,6 @@ def cmd_init(name: str | None = None, launch: bool = True,
     ui.ok(f"created {task.dir}")
     ui.ok(f"root -> {task.root}")
 
-    gitutil.commit_all(config.tasks_repo, f"ctui: new task {task.task_id} ({task.name}) on {task.host}")
-
     if not launch:
         ui.info("\nRun `ctui --launch` here to start a claude session in this task.")
         return 0
@@ -335,10 +333,6 @@ def _pick_task(tasks: list[Task], message: str) -> Task:
 def _launch(task: Task, extra: list[str], tasks_repo: Path, replace: bool = True) -> int:
     session_id = register_session(task)
     record_access(tasks_repo, task)
-    gitutil.commit_all(
-        tasks_repo,
-        f"ctui: session {session_id[:8]} in {task.task_id} ({task.name})",
-    )
     ui.heading(f"launching claude in {task.root}")
     ui.step(f"session {session_id}")
     try:
@@ -505,11 +499,6 @@ def _fork(task: Task, parent_id: str, extra: list[str], tasks_repo: Path,
           replace: bool = True) -> int:
     session_id = register_session(task, forked_from=parent_id)
     record_access(tasks_repo, task)
-    gitutil.commit_all(
-        tasks_repo,
-        f"ctui: fork session {session_id[:8]} from {parent_id[:8]} "
-        f"in {task.task_id} ({task.name})",
-    )
     ui.heading(f"forking session {parent_id[:8]} in {task.root}")
     ui.step(f"new session {session_id}")
     ui.step(f"{parent_id[:8]} is left untouched")

@@ -238,12 +238,16 @@ def test_init_no_launch_creates_task_only(config, project, answers, monkeypatch)
     assert task.sessions == []
 
 
-def test_init_commits_the_task_to_the_repo(config, project, monkeypatch):
+def _head(repo):
+    return G.run(repo, "rev-parse", "HEAD").out
+
+
+def test_init_makes_no_commit(config, project, monkeypatch):
+    before = _head(config.tasks_repo)
     monkeypatch.chdir(project)
     C.cmd_init(name="t", launch=False)
-    assert not G.is_dirty(config.tasks_repo)
-    log = G.run(config.tasks_repo, "log", "-1", "--pretty=%s").out
-    assert "new task TASK_" in log and "(t)" in log
+    assert _head(config.tasks_repo) == before
+    assert G.is_dirty(config.tasks_repo)
 
 
 def test_init_defaults_name_to_directory_name(config, project, monkeypatch):
@@ -429,17 +433,17 @@ def test_list_with_no_tasks(config, capsys):
 
 # ---- launch bookkeeping --------------------------------------------
 
-def test_launch_commits_the_session_registration(config, project, fake_claude, monkeypatch):
+def test_launch_makes_no_commit(config, project, fake_claude, monkeypatch):
     task = T.create_task(config.tasks_repo, project, "t")
     G.commit_all(config.tasks_repo, "task")
+    before = _head(config.tasks_repo)
     monkeypatch.chdir(project)
 
     assert C.cmd_launch(replace=False) == 0
 
-    assert not G.is_dirty(config.tasks_repo)
-    subject = G.run(config.tasks_repo, "log", "-1", "--pretty=%s").out
-    session_id = T.Task.load(task.dir).sessions[0].session_id
-    assert session_id[:8] in subject and task.task_id in subject
+    assert _head(config.tasks_repo) == before
+    assert G.is_dirty(config.tasks_repo)
+    assert len(T.Task.load(task.dir).sessions) == 1
 
 
 def test_launch_propagates_the_claude_exit_code(config, project, tmp_path, monkeypatch):
@@ -453,13 +457,11 @@ def test_launch_propagates_the_claude_exit_code(config, project, tmp_path, monke
     assert C.cmd_launch(replace=False) == 3
 
 
-def test_init_commits_task_and_session_separately(config, project, fake_claude, monkeypatch):
+def test_init_and_launch_make_no_commit(config, project, fake_claude, monkeypatch):
+    before = _head(config.tasks_repo)
     monkeypatch.chdir(project)
     assert C.cmd_init(name="t", replace=False) == 0
-
-    subjects = G.run(config.tasks_repo, "log", "--pretty=%s").out.splitlines()
-    assert any(s.startswith("ctui: new task") for s in subjects)
-    assert any(s.startswith("ctui: session") for s in subjects)
+    assert _head(config.tasks_repo) == before
 
 
 # ---- setup inside an enclosing repo --------------------------------
@@ -485,8 +487,8 @@ def test_setup_initialises_repos_nested_in_another_repo(tmp_path, answers, capsy
     assert "sits inside the git repo" in capsys.readouterr().err
 
 
-def test_init_commits_to_the_tasks_repo_not_the_enclosing_one(tmp_path, project,
-                                                              monkeypatch, capsys):
+def test_init_commits_to_neither_the_tasks_repo_nor_the_enclosing_one(tmp_path, project,
+                                                                     monkeypatch, capsys):
     home = tmp_path / "home"
     G.init(home)
     (home / "dotfile").write_text("x\n")
@@ -500,9 +502,8 @@ def test_init_commits_to_the_tasks_repo_not_the_enclosing_one(tmp_path, project,
     monkeypatch.chdir(project)
     assert C.cmd_init(name="t", launch=False) == 0
 
-    assert "ctui: new task" in G.run(tasks, "log", "-1", "--pretty=%s").out
-    assert "ctui: new task" not in G.run(home, "log", "-1", "--pretty=%s").out
-    assert not G.is_dirty(tasks)
+    assert G.run(tasks, "log", "-1", "--pretty=%s").out == "init"
+    assert G.run(home, "log", "-1", "--pretty=%s").out == "dotfiles"
 
 
 def test_sync_refuses_a_non_repo_instead_of_using_the_parent(tmp_path, capsys):
@@ -668,15 +669,17 @@ def test_opening_a_shell_records_an_access(config, project, answers, monkeypatch
     assert [t.task_id for t in T.recent_tasks(config.tasks_repo)] == [task.task_id]
 
 
-def test_access_log_is_committed(config, project, fake_claude, monkeypatch):
+def test_access_log_is_left_for_sync_to_commit(config, project, fake_claude, monkeypatch):
     T.create_task(config.tasks_repo, project, "t")
     G.commit_all(config.tasks_repo, "task")
     monkeypatch.chdir(project)
 
     C.cmd_launch(replace=False)
+    assert "access.json" not in G.run(config.tasks_repo, "ls-files").out
+
+    assert C.cmd_sync() == 0
     assert not G.is_dirty(config.tasks_repo)
-    tracked = G.run(config.tasks_repo, "ls-files").out
-    assert "access.json" in tracked
+    assert "access.json" in G.run(config.tasks_repo, "ls-files").out
 
 
 # ---- setup offers the dream job ------------------------------------

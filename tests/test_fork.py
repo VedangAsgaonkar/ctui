@@ -138,8 +138,12 @@ def test_cmd_fork_branches_the_chosen_session(seeded, config, project,
     assert "--fork-session" in argv
 
 
-def test_cmd_fork_records_lineage_and_commits(seeded, config, project,
-                                              fake_claude, monkeypatch):
+def test_cmd_fork_records_lineage_without_committing(seeded, config, project,
+                                                     fake_claude, monkeypatch):
+    from ctui import gitutil
+    gitutil.commit_all(config.tasks_repo, "seeded")
+    before = gitutil.run(config.tasks_repo, "rev-parse", "HEAD").out
+
     monkeypatch.chdir(project)
     monkeypatch.setattr(commands.ui, "ask_select", _answers([seeded, PARENT]))
     commands.cmd_fork(replace=False)
@@ -147,10 +151,8 @@ def test_cmd_fork_records_lineage_and_commits(seeded, config, project,
     assert len(reloaded.sessions) == 2
     assert reloaded.sessions[-1].forked_from == PARENT
 
-    from ctui import gitutil
-    log = gitutil.run(config.tasks_repo, "log", "-1", "--pretty=%s").out
-    assert "fork session" in log
-    assert PARENT[:8] in log
+    assert gitutil.run(config.tasks_repo, "rev-parse", "HEAD").out == before
+    assert gitutil.is_dirty(config.tasks_repo)
 
 
 def test_cmd_fork_records_access(seeded, config, project, fake_claude,

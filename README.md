@@ -70,8 +70,9 @@ recorded in `~/.ctuirc`.
 ### `ctui --init`
 
 Run it in the directory you want to work in. It prompts for a task name (defaulting
-to the directory name), creates the task, commits it to the tasks repo, and launches
-a claude session. `--no-launch` creates the task without starting a session.
+to the directory name), creates the task, and launches a claude session.
+`--no-launch` creates the task without starting a session. Neither this nor
+`--launch`, `--resume` or `--fork` touches git; `ctui --sync` commits what they wrote.
 
 ### `ctui --resume`
 
