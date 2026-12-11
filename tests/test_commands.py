@@ -28,7 +28,7 @@ def answers(monkeypatch):
     monkeypatch.setattr(ui, "ask_confirm", lambda *a, **k: _pop("confirm"))
     monkeypatch.setattr(ui, "ask_path", lambda *a, **k: Path(_pop("path")))
 
-    def _select(message, choices, default=None):
+    def _select(message, choices, default=None, **kw):
         want = _pop("select")
         if callable(want):
             return want(choices)
@@ -616,7 +616,7 @@ def test_resume_prompt_names_the_scope(config, project, answers, monkeypatch):
     monkeypatch.setenv("SHELL", "/bin/true")
     seen = {}
 
-    def _select(message, choices, default=None):
+    def _select(message, choices, default=None, **kw):
         seen.setdefault("messages", []).append(message)
         return choices[0].value if len(seen["messages"]) == 1 else C.SHELL_CHOICE
 

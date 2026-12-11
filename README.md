@@ -1,10 +1,12 @@
 # ctui
 
-A task-oriented wrapper around [claude-code](https://claude.com/claude-code).
+A task-oriented wrapper around [claude-code](https://claude.com/claude-code), and
+optionally Google's [Antigravity CLI](https://antigravity.google/product/antigravity-cli/)
+(`agy`, the successor to Gemini CLI).
 
 `ctui` gives every piece of work a **task**: a durable directory, tracked in git and
 syncable across machines, that remembers which project directory the work is rooted
-in and which claude-code sessions belong to it. Sessions launched through `ctui` are
+in and which agent sessions belong to it. Sessions launched through `ctui` are
 told to keep their intermediate and output artifacts inside the task directory, so
 scratch work stops piling up in `/tmp` and in your project tree.
 
@@ -26,15 +28,16 @@ fish_add_path /path/to/ctui/.pixi/envs/default/bin
 
 Or run it without installing: `pixi run ctui --help`.
 
-`claude` must be on your `PATH` (or point `CTUI_CLAUDE_BIN` at it).
+`claude` must be on your `PATH` (or point `CTUI_CLAUDE_BIN` at it). For gemini
+sessions, `agy` must be too (or `CTUI_AGY_BIN`); see [Gemini](#gemini-antigravity-cli).
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `ctui --setup` | Interactively configure the tasks/wiki repos and write `~/.ctuirc`. Run once per machine. |
-| `ctui --init` | Create a task rooted at the current directory, then launch a claude session in it. |
-| `ctui --launch` | Launch another claude session in the task covering the current directory. |
+| `ctui --init` | Create a task rooted at the current directory, then launch a claude or gemini session in it. |
+| `ctui --launch` | Launch another claude or gemini session in the task covering the current directory. |
 | `ctui --resume` | Pick a task covering the current directory, then resume one of its sessions (or open a shell in its root). |
 | `ctui --resume --global` | ... offer every known task instead. |
 | `ctui --resume --recent` | ... offer the 5 most recently opened tasks. |
@@ -47,10 +50,11 @@ Or run it without installing: `pixi run ctui --help`.
 | `ctui --install-dream` | Install or replace the nightly cron job. `--uninstall-dream` removes it. |
 | `ctui --install-weave` | Install or replace the weekly cron job. `--uninstall-weave` removes it. |
 
-Extra arguments after `--` are passed straight to claude:
+Extra arguments after `--` are passed straight to the agent:
 
 ```sh
 ctui --init -n "fix the parser" -- --model opus --effort high
+ctui --launch --agent gemini -- --model gemini-4-neon-high
 ```
 
 ### `ctui --setup`
@@ -70,9 +74,64 @@ recorded in `~/.ctuirc`.
 ### `ctui --init`
 
 Run it in the directory you want to work in. It prompts for a task name (defaulting
-to the directory name), creates the task, and launches a claude session.
+to the directory name), creates the task, and launches a session.
 `--no-launch` creates the task without starting a session. Neither this nor
 `--launch`, `--resume` or `--fork` touches git; `ctui --sync` commits what they wrote.
+
+### Choosing an agent
+
+`--init` and `--launch` take `--agent claude` or `--agent gemini`. Without it, ctui
+asks which to run, but only when both `claude` and `agy` are installed; with only
+`claude` it never asks. For `--launch` the prompt defaults to the agent of the task's
+most recent session.
+
+The choice is recorded per session in `task.json`, so `--resume` always reopens a
+session with the agent that started it, and the session lists tag gemini sessions
+`[gemini]`. `--resume` and `--fork` therefore take no `--agent`.
+
+### Gemini (Antigravity CLI)
+
+Google retired Gemini CLI for personal accounts in June 2026; `agy` is its
+successor. Install and sign in once per machine:
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash   # -> ~/.local/bin/agy
+agy login --no-browser       # prints a URL; paste the code back (works over ssh)
+agy models                   # confirms the account can reach a model
+```
+
+A Google Workspace account (a university one, say) is refused with *"This Google
+Workspace account can't use Antigravity for individuals"* unless its admin allows
+it. Sign in with a personal Google account, or use a Google Cloud project
+(pay-as-you-go) or a Gemini API key; see
+[Antigravity's Workspace docs](https://antigravity.google/docs/workspace).
+
+agy lacks three things ctui relies on with claude, so a gemini session differs:
+
+| | claude | gemini (`agy`) |
+| --- | --- | --- |
+| artifact policy | `--append-system-prompt` | sent as the **opening message** (`agy -i`), which stays in the conversation across resumes |
+| session id | minted by ctui, passed as `--session-id` | agy mints its own; ctui reads it from `--log-file` (below) |
+| task directory | `--add-dir` | `--add-dir` |
+| resume | `claude --resume <id>` | `agy --conversation <id>` |
+| fork | `--fork-session` | not from the command line: resume it and type `/fork` |
+| dream | digested | skipped (agy keeps conversations as SQLite, not JSONL) |
+
+agy has no system-prompt flag, and it does not read rules files (`AGENTS.md`,
+`.agents/rules/`) from `--add-dir` directories, only from the launch directory up
+to the repo root and from `~/.gemini`. So the only ways to give it the policy are
+writing into your project, writing into global config every agy session sees, or
+the opening message. ctui uses the opening message, so it touches neither. Its first
+line is `ctui task: <name>`, so the title agy generates for the conversation (shown in
+`agy conversations list` and `/resume`) tends to name the task.
+
+A gemini session still gets a ctui session id up front, so it is in `task.json`
+before agy starts. ctui launches agy with `--log-file ~/.cache/ctui/agy/<session
+id>.log`, and agy logs `Created conversation <uuid>` there. `--launch`, `--resume`
+and `--fork` read that id back and save it as the session's `conversation_id`, so
+ctui can still `exec` agy rather than wait on it. The first interactive run of agy
+on a machine shows a one-time colour-scheme screen before the opening message's
+reply.
 
 ### `ctui --resume`
 
@@ -133,7 +192,7 @@ and the entry uses absolute paths because cron runs with a near-empty environmen
 
 For a given day (default: yesterday) it:
 
-1. Finds every session active that day, from this host's tasks and the session ids in
+1. Finds every claude session active that day (gemini sessions are skipped), from this host's tasks and the session ids in
    their `task.json`. A session's transcript is at
    `~/.claude/projects/<root with / as ->/<session-id>.jsonl`, so no bookkeeping is
    needed to locate it. Whether it is worth parsing is decided from the file itself,
@@ -348,10 +407,15 @@ short name if that yields only a `localhost` placeholder. `CTUI_HOSTNAME` overri
   "sessions": [
     { "session_id": "f93a9f07-0e81-4fcb-be12-ce13ed6ee6d1", "created_at": "..." },
   { "session_id": "2b7c1d90-55aa-4c31-9f0e-7d2b6e4a8c11", "created_at": "...",
-    "forked_from": "f93a9f07-0e81-4fcb-be12-ce13ed6ee6d1" }
+    "forked_from": "f93a9f07-0e81-4fcb-be12-ce13ed6ee6d1" },
+  { "session_id": "f4dad31f-f2a3-4fbc-a482-63985bfa5be1", "created_at": "...",
+    "agent": "gemini", "conversation_id": "e8574b4e-1cd2-4d33-86ce-d68ac4ef2daf" }
   ]
 }
 ```
+
+`agent` is omitted for claude sessions, so older `task.json` files read unchanged.
+`conversation_id` is agy's own id for a gemini session, filled in from its log.
 
 The absolute root path is stored alongside the symlink, so a task synced from another
 machine is still identifiable even when its symlink dangles.
@@ -426,7 +490,9 @@ hosts via `--global` still resolves.
 
 Session IDs are generated by `ctui` and handed to claude via `--session-id`, so a
 session is recorded in `task.json` *before* it starts rather than scraped afterwards.
-`ctui --resume` replays them with `claude --resume <id>`.
+`ctui --resume` replays them with `claude --resume <id>`. A gemini session is recorded
+the same way, but agy cannot take an id, so ctui later reads agy's own conversation id
+from the session's log and stores it alongside (see [Gemini](#gemini-antigravity-cli)).
 
 ## The wiki
 
@@ -506,6 +572,7 @@ start a session whose task directory or root is relative.
 | `CTUI_HOSTNAME` | Override the hostname used for the tasks-repo subdirectory. |
 | `CTUI_CLAUDE_BIN` | Full path to the `claude` executable. |
 | `CTUI_CLAUDE_PROJECTS` | Override where claude stores transcripts (default `~/.claude/projects`). |
+| `CTUI_AGY_BIN` | Full path to the `agy` executable (Antigravity CLI), for gemini sessions. |
 | `CTUI_CACHE` | Override the cache/log location (default `~/.cache/ctui`). |
 | `CTUI_CRONTAB_BIN` | Full path to `crontab`. |
 

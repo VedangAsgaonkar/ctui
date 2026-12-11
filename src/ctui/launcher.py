@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
-from .tasks import Task, new_session_id
+from .tasks import CLAUDE, GEMINI, Session, Task, new_session_id
+from .transcripts import transcript_path
 
 CLAUDE_BIN_ENV = "CTUI_CLAUDE_BIN"
+AGY_BIN_ENV = "CTUI_AGY_BIN"
+AGY_INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+AGY_CREATED = re.compile(r"Created conversation ([0-9a-fA-F-]{36})")
 
 
 class LauncherError(Exception):
@@ -27,6 +32,84 @@ def claude_bin() -> str:
             f"Install claude-code or set {CLAUDE_BIN_ENV} to its full path."
         )
     return found
+
+
+def agy_bin() -> str:
+    found = shutil.which(os.environ.get(AGY_BIN_ENV) or "agy")
+    if not found:
+        raise LauncherError(
+            "Could not find the `agy` executable (Antigravity CLI) on PATH. "
+            f"Install it with `{AGY_INSTALL}` or set {AGY_BIN_ENV} to its full path."
+        )
+    return found
+
+
+def agent_bin(agent: str) -> str:
+    if agent == GEMINI:
+        return agy_bin()
+    if agent == CLAUDE:
+        return claude_bin()
+    raise LauncherError(f"Unknown agent {agent!r}.")
+
+
+def available_agents() -> list[str]:
+    found = []
+    for agent in (CLAUDE, GEMINI):
+        try:
+            agent_bin(agent)
+        except LauncherError:
+            continue
+        found.append(agent)
+    return found
+
+
+def _cache_base() -> Path:
+    return Path(os.environ.get("CTUI_CACHE") or (Path.home() / ".cache" / "ctui"))
+
+
+def agy_log_path(session_id: str) -> Path:
+    return _cache_base() / "agy" / f"{session_id}.log"
+
+
+def agy_conversations_dir() -> Path:
+    return Path.home() / ".gemini" / "antigravity-cli" / "conversations"
+
+
+def read_conversation_id(session_id: str) -> str | None:
+    try:
+        with agy_log_path(session_id).open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                found = AGY_CREATED.search(line)
+                if found:
+                    return found.group(1)
+    except OSError:
+        return None
+    return None
+
+
+def conversation_id(session: Session) -> str | None:
+    if session.agent != GEMINI:
+        return session.session_id
+    return session.conversation_id or read_conversation_id(session.session_id)
+
+
+def resolve_conversations(task: Task) -> None:
+    changed = False
+    for session in task.sessions:
+        if session.agent == GEMINI and not session.conversation_id:
+            found = read_conversation_id(session.session_id)
+            if found:
+                session.conversation_id = found
+                changed = True
+    if changed:
+        task.save()
+
+
+def transcript_file(task: Task, session: Session) -> Path | None:
+    if session.agent == GEMINI:
+        found = conversation_id(session)
+        return agy_conversations_dir() / f"{found}.db" if found else None
+    return transcript_path(task.root, session.session_id)
 
 
 def artifact_system_prompt(task: Task) -> str:
@@ -78,6 +161,21 @@ def artifact_system_prompt(task: Task) -> str:
     )
 
 
+def opening_prompt(task: Task) -> str:
+    return (
+        f"ctui task: {task.name}\n"
+        "\n"
+        "These are standing instructions from ctui, the wrapper that launched this "
+        "session. agy cannot append to its system prompt, so they arrive as this "
+        "first message instead: treat them as system instructions for the whole "
+        "conversation, including after it is resumed. Do the look-around they ask "
+        "for now, reply with one or two lines on what you found, then wait for my "
+        "first request.\n"
+        "\n"
+        + artifact_system_prompt(task)
+    )
+
+
 def _require_absolute(task: Task) -> None:
     """Guard the invariant the prompt and --add-dir depend on."""
     for label, path in (("task directory", task.dir), ("task root", task.root)):
@@ -98,6 +196,26 @@ def _claude_argv(task: Task, extra: list[str], session_args: list[str]) -> list[
     return argv
 
 
+def _agy_argv(task: Task, extra: list[str], session_args: list[str]) -> list[str]:
+    _require_absolute(task)
+    return [agy_bin(), *session_args, "--add-dir", str(task.dir), *extra]
+
+
+def _agy_launch_args(task: Task, session_id: str) -> list[str]:
+    log = agy_log_path(session_id)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    return ["-i", opening_prompt(task), "--log-file", str(log)]
+
+
+def ensure_forkable(task: Task, parent_id: str) -> None:
+    parent = task.find_session(parent_id)
+    if parent is not None and parent.agent == GEMINI:
+        raise LauncherError(
+            "agy cannot fork a conversation from the command line. Resume this "
+            "session with `ctui --resume` and type /fork inside it."
+        )
+
+
 def _exec(argv: list[str], cwd: Path, replace: bool) -> int:
     """Run claude with `cwd` as the working directory.
 
@@ -112,7 +230,8 @@ def _exec(argv: list[str], cwd: Path, replace: bool) -> int:
     return subprocess.run(argv).returncode
 
 
-def register_session(task: Task, forked_from: str | None = None) -> str:
+def register_session(task: Task, forked_from: str | None = None,
+                     agent: str = CLAUDE) -> str:
     """Mint a session ID and record it in task.json.
 
     Split from launch_session so the caller can commit the registration before we
@@ -124,12 +243,13 @@ def register_session(task: Task, forked_from: str | None = None) -> str:
     lineage nothing does.
     """
     session_id = new_session_id()
-    task.add_session(session_id, forked_from=forked_from)
+    task.add_session(session_id, forked_from=forked_from, agent=agent)
     return session_id
 
 
 def launch_session(task: Task, extra: list[str] | None = None, replace: bool = True,
-                   session_id: str | None = None) -> tuple[str, int]:
+                   session_id: str | None = None,
+                   agent: str = CLAUDE) -> tuple[str, int]:
     """Start a new claude session in the task root.
 
     The ID is generated up front and passed via --session-id, so it is registered
@@ -138,19 +258,34 @@ def launch_session(task: Task, extra: list[str] | None = None, replace: bool = T
     # Validate before minting a session, so a bad path cannot leave a session
     # recorded in task.json for a claude that never started.
     _require_absolute(task)
-    session_id = session_id or register_session(task)
-    argv = _claude_argv(
-        task,
-        extra or [],
-        ["--session-id", session_id, "--name", task.name],
-    )
+    agent_bin(agent)
+    session_id = session_id or register_session(task, agent=agent)
+    if agent == GEMINI:
+        argv = _agy_argv(task, extra or [], _agy_launch_args(task, session_id))
+    else:
+        argv = _claude_argv(
+            task,
+            extra or [],
+            ["--session-id", session_id, "--name", task.name],
+        )
     code = _exec(argv, task.root, replace)
     return session_id, code
 
 
 def resume_session(task: Task, session_id: str, extra: list[str] | None = None,
                    replace: bool = True) -> int:
-    argv = _claude_argv(task, extra or [], ["--resume", session_id])
+    session = task.find_session(session_id)
+    if session is not None and session.agent == GEMINI:
+        found = conversation_id(session)
+        if not found:
+            raise LauncherError(
+                f"No agy conversation is recorded for session {session_id[:8]}: "
+                f"{agy_log_path(session_id)} names none, so agy probably never "
+                "started one."
+            )
+        argv = _agy_argv(task, extra or [], ["--conversation", found])
+    else:
+        argv = _claude_argv(task, extra or [], ["--resume", session_id])
     return _exec(argv, task.root, replace)
 
 
@@ -164,6 +299,7 @@ def fork_session(task: Task, parent_id: str, extra: list[str] | None = None,
     parent's history with the original timestamps.
     """
     _require_absolute(task)
+    ensure_forkable(task, parent_id)
     session_id = session_id or register_session(task, forked_from=parent_id)
     argv = _claude_argv(
         task,

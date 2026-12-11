@@ -26,6 +26,7 @@ def _isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "gitconfig-system"))
     monkeypatch.setenv("CTUI_CACHE", str(tmp_path / "cache"))
     monkeypatch.setenv("CTUI_CLAUDE_PROJECTS", str(tmp_path / "claude-projects"))
+    monkeypatch.setenv("CTUI_AGY_BIN", str(tmp_path / "no-agy"))
 
     # A fake `crontab` backed by a file, so no test can reach the real one even
     # by accident. Tests that care install the real-shaped fake via `fake_cron`.
@@ -118,4 +119,25 @@ def fake_claude(tmp_path, monkeypatch):
     )
     script.chmod(0o755)
     monkeypatch.setenv("CTUI_CLAUDE_BIN", str(script))
+    return log
+
+
+@pytest.fixture
+def fake_agy(tmp_path, monkeypatch):
+    log = tmp_path / "agy-invocations.jsonl"
+    script = tmp_path / "fake-agy"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys, uuid\n"
+        "argv = sys.argv[1:]\n"
+        "cid = str(uuid.uuid4())\n"
+        "if '--log-file' in argv:\n"
+        "    with open(argv[argv.index('--log-file') + 1], 'a') as fh:\n"
+        "        fh.write('I1210 16:30:27.770314 1 server.go:336] Creating CLI server backend\\n')\n"
+        "        fh.write(f'I1210 16:30:29.035856 709 server.go:1373] Created conversation {cid} (backend=BACKEND_TYPE_UNSPECIFIED)\\n')\n"
+        f"with open({str(log)!r}, 'a') as fh:\n"
+        "    fh.write(json.dumps({'cwd': os.getcwd(), 'argv': argv, 'conversation_id': cid}) + '\\n')\n"
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("CTUI_AGY_BIN", str(script))
     return log

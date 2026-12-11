@@ -1,4 +1,4 @@
-"""ctui — a task-oriented wrapper around claude-code."""
+"""ctui — a task-oriented wrapper around claude-code and the Antigravity CLI."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import sys
 
 from . import commands, cron, ui, view
 from .config import ConfigError
+from .tasks import AGENTS
 
 VERSION = "0.1.0"
 
@@ -14,9 +15,11 @@ EPILOG = """\
 examples:
   ctui --setup                 configure the tasks and wiki repos (run once)
   ctui --init                  make a task rooted at the current directory
-                               and launch a claude session in it
+                               and launch a claude or gemini session in it
   ctui --init -n "fix parser"  ... with the name given up front
-  ctui --launch                start another claude session in this task
+  ctui --init --agent gemini   ... running the Antigravity CLI (agy) instead
+  ctui --launch                start another session in this task, asking
+                               claude or gemini when both are installed
   ctui --resume                resume a session in a task rooted at (or
                                above) the current directory
   ctui --resume --global       ... pick from every known task instead
@@ -35,8 +38,9 @@ examples:
   ctui --list                  print all tasks (non-interactive)
   ctui --view 8080             browse tasks and their artifacts in a browser
 
-Anything after `--` is passed through to claude, e.g.
+Anything after `--` is passed through to the agent, e.g.
   ctui --launch -- --model opus --effort high
+  ctui --launch --agent gemini -- --model gemini-4-neon-high
 """
 
 
@@ -55,10 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--init", action="store_true",
                       help="create a task rooted at the current directory and launch a session")
     mode.add_argument("--launch", action="store_true",
-                      help="launch a new claude session in the task covering this directory")
+                      help="launch a new claude or gemini session in the task covering "
+                           "this directory")
     mode.add_argument("--resume", action="store_true",
                       help="pick a task covering this directory and resume one of "
-                           "its claude sessions")
+                           "its sessions")
     mode.add_argument("--fork", action="store_true",
                       help="branch a new claude session off an existing one, "
                            "leaving the original untouched")
@@ -92,6 +97,10 @@ def build_parser() -> argparse.ArgumentParser:
                             "most recently opened tasks")
 
     parser.add_argument("-n", "--name", help="task name for --init (skips the prompt)")
+    parser.add_argument("--agent", choices=AGENTS,
+                        help="with --init/--launch, the agent to run: claude, or "
+                             "gemini for the Antigravity CLI (agy); asked when "
+                             "both are installed")
     parser.add_argument("--date", metavar="YYYY-MM-DD",
                         help="with --dream, the day to distil (default: yesterday)")
     parser.add_argument("--week", metavar="YYYY-Www",
@@ -158,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if (args.global_scope or args.recent) and not (args.resume or args.fork):
         parser.error("--global and --recent only apply to --resume and --fork")
+    if args.agent and not (args.init or args.launch):
+        parser.error("--agent only applies to --init and --launch; --resume and "
+                     "--fork reuse the agent the session was started with")
+    if args.agent and args.no_launch:
+        parser.error("--agent has no effect with --no-launch")
 
     try:
         if args.setup:
@@ -165,9 +179,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.sync:
             return commands.cmd_sync()
         if args.init:
-            return commands.cmd_init(name=args.name, launch=not args.no_launch, extra=extra)
+            return commands.cmd_init(name=args.name, launch=not args.no_launch, extra=extra,
+                                     agent=args.agent)
         if args.launch:
-            return commands.cmd_launch(extra=extra)
+            return commands.cmd_launch(extra=extra, agent=args.agent)
         if args.resume:
             return commands.cmd_resume(extra=extra, scope=_scope(args))
         if args.fork:
