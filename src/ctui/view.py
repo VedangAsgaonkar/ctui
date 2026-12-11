@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import render, transcripts
+from . import launcher, render
 from .tasks import (
     TASK_PREFIX,
     Task,
@@ -297,10 +297,9 @@ def _session_rows(task: Task) -> str:
         return render.notice("no sessions have been launched in this task yet")
     rows = []
     for session in reversed(task.sessions):
-        path = transcripts.transcript_path(task.root, session.session_id)
+        path = launcher.transcript_file(task, session)
         try:
-            info = path.stat()
-            transcript = render.human_size(info.st_size)
+            transcript = render.human_size(path.stat().st_size) if path else "—"
         except OSError:
             transcript = "—"
         label = _e(session.label) if session.label else ""
@@ -311,6 +310,7 @@ def _session_rows(task: Task) -> str:
             origin = '<span class="muted">—</span>'
         rows.append(
             f"<tr><td><code>{_e(session.session_id[:8])}</code></td>"
+            f"<td>{_e(session.agent)}</td>"
             f'<td class="muted">{_e(session.created_display)}</td>'
             f"<td>{label}</td>"
             f"<td>{origin}</td>"
@@ -319,7 +319,7 @@ def _session_rows(task: Task) -> str:
         )
     return (
         '<div class="tablewrap"><table>'
-        "<thead><tr><th>session</th><th>created</th><th>label</th>"
+        "<thead><tr><th>session</th><th>agent</th><th>created</th><th>label</th>"
         '<th>forked from</th><th class="right">transcript</th>'
         "<th>full id</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"

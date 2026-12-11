@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import wiki
 from .launcher import claude_bin
-from .tasks import hostname, load_tasks
+from .tasks import CLAUDE, hostname, load_tasks
 from .transcripts import SessionDigest, digest
 
 # A cron job must not wedge forever on one session.
@@ -52,6 +52,8 @@ def collect(tasks_repo: Path, day: Date) -> list[SessionDigest]:
     digests: list[SessionDigest] = []
     for task in sorted(load_tasks(tasks_repo, hostname()), key=lambda t: t.task_id):
         for session in task.sessions:
+            if session.agent != CLAUDE:
+                continue
             found = digest(task.root, session.session_id, day,
                            task.task_id, task.name)
             if found is not None:

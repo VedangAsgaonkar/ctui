@@ -31,6 +31,9 @@ ACCESS_JSON = "access.json"
 ACCESS_VERSION = 1
 LEGACY_RECENT_JSON = "recent.json"
 
+CLAUDE = "claude"
+GEMINI = "gemini"
+AGENTS = (CLAUDE, GEMINI)
 
 
 class TaskError(Exception):
@@ -79,6 +82,8 @@ class Session:
     created_at: str
     label: str | None = None
     forked_from: str | None = None
+    agent: str = CLAUDE
+    conversation_id: str | None = None
 
     def to_dict(self) -> dict:
         d = {"session_id": self.session_id, "created_at": self.created_at}
@@ -86,6 +91,10 @@ class Session:
             d["label"] = self.label
         if self.forked_from:
             d["forked_from"] = self.forked_from
+        if self.agent != CLAUDE:
+            d["agent"] = self.agent
+        if self.conversation_id:
+            d["conversation_id"] = self.conversation_id
         return d
 
     @classmethod
@@ -95,6 +104,8 @@ class Session:
             created_at=str(d.get("created_at", "")),
             label=d.get("label") or None,
             forked_from=d.get("forked_from") or None,
+            agent=str(d.get("agent") or CLAUDE),
+            conversation_id=d.get("conversation_id") or None,
         )
 
     @property
@@ -174,12 +185,13 @@ class Task:
                 return "unknown"
 
     def add_session(self, session_id: str, label: str | None = None,
-                    forked_from: str | None = None) -> Session:
+                    forked_from: str | None = None, agent: str = CLAUDE) -> Session:
         session = Session(
             session_id=session_id,
             created_at=_now().isoformat(timespec="seconds"),
             label=label,
             forked_from=forked_from,
+            agent=agent,
         )
         self.sessions.append(session)
         self.save()

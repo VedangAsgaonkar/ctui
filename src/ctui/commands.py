@@ -23,14 +23,20 @@ from .config import (
 )
 from .launcher import (
     LauncherError,
+    agent_bin,
+    available_agents,
     claude_bin,
+    ensure_forkable,
     fork_session,
     launch_session,
     open_shell,
     register_session,
+    resolve_conversations,
     resume_session,
 )
 from .tasks import (
+    CLAUDE,
+    GEMINI,
     Task,
     TaskError,
     create_task,
@@ -286,8 +292,27 @@ def cmd_sync() -> int:
 # init
 # =====================================================================
 
+AGENT_TITLES = {
+    CLAUDE: "claude  (Claude Code)",
+    GEMINI: "gemini  (Antigravity CLI, agy)",
+}
+
+
+def _choose_agent(requested: str | None, default: str = CLAUDE) -> str:
+    if requested:
+        return requested
+    available = available_agents()
+    if len(available) < 2:
+        return available[0] if available else CLAUDE
+    choices = [Choice(title=AGENT_TITLES[a], value=a) for a in available]
+    return ui.ask_select("Which agent should run this session?", choices,
+                         default=default if default in available else None,
+                         filterable=False)
+
+
 def cmd_init(name: str | None = None, launch: bool = True,
-             extra: list[str] | None = None, replace: bool = True) -> int:
+             extra: list[str] | None = None, replace: bool = True,
+             agent: str | None = None) -> int:
     config = load()
     cwd = Path.cwd().resolve()
 
@@ -301,6 +326,7 @@ def cmd_init(name: str | None = None, launch: bool = True,
             return 0
 
     task_name = name or ui.ask_text("Task name:", default=cwd.name)
+    chosen = _choose_agent(agent) if launch else None
 
     try:
         task = create_task(config.tasks_repo, cwd, task_name)
@@ -311,10 +337,10 @@ def cmd_init(name: str | None = None, launch: bool = True,
     ui.ok(f"root -> {task.root}")
 
     if not launch:
-        ui.info("\nRun `ctui --launch` here to start a claude session in this task.")
+        ui.info("\nRun `ctui --launch` here to start a session in this task.")
         return 0
 
-    return _launch(task, extra or [], config.tasks_repo, replace)
+    return _launch(task, extra or [], config.tasks_repo, replace, chosen)
 
 
 # =====================================================================
@@ -330,20 +356,30 @@ def _pick_task(tasks: list[Task], message: str) -> Task:
     return ui.ask_select(message, choices)
 
 
-def _launch(task: Task, extra: list[str], tasks_repo: Path, replace: bool = True) -> int:
-    session_id = register_session(task)
-    record_access(tasks_repo, task)
-    ui.heading(f"launching claude in {task.root}")
-    ui.step(f"session {session_id}")
+def _launch(task: Task, extra: list[str], tasks_repo: Path, replace: bool = True,
+            agent: str = CLAUDE) -> int:
     try:
-        _, code = launch_session(task, extra, replace=replace, session_id=session_id)
+        agent_bin(agent)
+    except LauncherError as exc:
+        raise CommandError(str(exc)) from exc
+    session_id = register_session(task, agent=agent)
+    record_access(tasks_repo, task)
+    ui.heading(f"launching {agent} in {task.root}")
+    ui.step(f"session {session_id}")
+    if agent == GEMINI:
+        ui.step("agy has no system-prompt flag, so ctui's task instructions "
+                "go in as the opening message")
+    try:
+        _, code = launch_session(task, extra, replace=replace, session_id=session_id,
+                                 agent=agent)
     except LauncherError as exc:
         raise CommandError(str(exc)) from exc
     # execv replaced the process, so this is only reached in the no-exec path.
     return code
 
 
-def cmd_launch(extra: list[str] | None = None, replace: bool = True) -> int:
+def cmd_launch(extra: list[str] | None = None, replace: bool = True,
+               agent: str | None = None) -> int:
     config = load()
     cwd = Path.cwd().resolve()
 
@@ -354,7 +390,10 @@ def cmd_launch(extra: list[str] | None = None, replace: bool = True) -> int:
         )
 
     task = _pick_task(tasks, "Which task should this session belong to?")
-    return _launch(task, extra or [], config.tasks_repo, replace)
+    resolve_conversations(task)
+    last = task.sessions[-1].agent if task.sessions else CLAUDE
+    chosen = _choose_agent(agent, default=last)
+    return _launch(task, extra or [], config.tasks_repo, replace, chosen)
 
 
 # =====================================================================
@@ -389,6 +428,8 @@ def _task_choices(tasks: list[Task]) -> list[Choice]:
 
 def _session_summary(session) -> str:
     text = f"{session.session_id[:8]}  ({session.created_display})"
+    if session.agent != CLAUDE:
+        text += f"  [{session.agent}]"
     if session.label:
         text += f"  {session.label}"
     if session.forked_from:
@@ -467,6 +508,7 @@ def cmd_resume(extra: list[str] | None = None, scope: str = SCOPE_LOCAL,
                 return 1
             continue
 
+        resolve_conversations(task)
         choice = ui.ask_select(
             f"{task.task_id} — {task.name}",
             _session_choices(task),
@@ -497,6 +539,10 @@ def _pick_task_for_resume(tasks: list[Task], label: str) -> Task:
 
 def _fork(task: Task, parent_id: str, extra: list[str], tasks_repo: Path,
           replace: bool = True) -> int:
+    try:
+        ensure_forkable(task, parent_id)
+    except LauncherError as exc:
+        raise CommandError(str(exc)) from exc
     session_id = register_session(task, forked_from=parent_id)
     record_access(tasks_repo, task)
     ui.heading(f"forking session {parent_id[:8]} in {task.root}")
@@ -536,6 +582,7 @@ def cmd_fork(extra: list[str] | None = None, scope: str = SCOPE_LOCAL,
                 return 1
             continue
 
+        resolve_conversations(task)
         choice = ui.ask_select(
             f"{task.task_id} — {task.name}: fork which session?",
             _fork_choices(task),
